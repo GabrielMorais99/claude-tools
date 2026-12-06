@@ -71,6 +71,11 @@ const expect = [
   [85, "notificação com id: recusada como método não permitido", (t) => /não permitido/.test(t)],
   [27, "prd com chave de protótipo na saída: recusado sem derrubar", (t) => /Resultado recusado/.test(t)],
   [87, "ping depois da chave de protótipo: lançador vivo", (t) => t.startsWith("OK")],
+  [88, "method que é objeto: recusado sem derrubar", (t) => /sem method válido/.test(t)],
+  [89, "notifications/progress com id: recusada como método não permitido", (t) => /não permitido/.test(t)],
+  [91, "ping depois do method objeto: lançador vivo", (t) => t.startsWith("OK")],
+  [37, "dev com pedido do servidor de id aninhado no meio: passa sem derrubar", (t) => t.startsWith("OK")],
+  [92, "ping depois do pedido de id aninhado: lançador vivo", (t) => t.startsWith("OK")],
 ];
 const BIG = "a".repeat(1200000);
 p.stderr.on("data", (d) => { errBuf += d; });
@@ -115,8 +120,14 @@ p.stdout.on("data", (d) => {
       send({ jsonrpc: "2.0", id: 86, result: {} });
       agg(27, ...PRD, "prototipo");
       send({ jsonrpc: "2.0", id: 87, method: "ping" });
-      agg(35, ...DEV, "semid");
       agg(36, ...DEV, "pedeping");
+      send({ jsonrpc: "2.0", id: 88, method: { toString: 1 } });
+      send({ jsonrpc: "2.0", id: 89, method: "notifications/progress", params: { progressToken: "x", progress: 1 } });
+      send({ jsonrpc: "2.0", id: 91, method: "ping" });
+      agg(37, ...DEV, "pedidofundo");
+      send({ jsonrpc: "2.0", id: 92, method: "ping" });
+      send({ jsonrpc: "2.0", method: "notifications/x" });
+      send({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: "c1", progress: 1 } });
       setTimeout(finish, 2500);
     }
   }
@@ -146,12 +157,12 @@ function finish() {
   const dupOk = pings.length === 2 && pings.includes("erro -32600") && pings.includes("resultado");
   if (!dupOk) fail++;
   console.log((dupOk ? "ok   " : "FALHA") + " ping com id repetido em andamento: " + pings.join(", "));
-  const nullOk = !got[35];
-  if (!nullOk) fail++;
-  console.log((nullOk ? "ok   " : "FALHA") + " erro do servidor sem id com vários pedidos em andamento: descartado");
   const respOk = progress.filter((x) => x === "resp-srv1").length === 1 && !progress.includes("resp-86");
   if (!respOk) fail++;
   console.log((respOk ? "ok   " : "FALHA") + " resposta do cliente só chega ao servidor para pedido dele, uma vez: " + progress.join(", "));
+  const notifOk = progress.includes("notif-notifications/progress") && !progress.includes("notif-notifications/x");
+  if (!notifOk) fail++;
+  console.log((notifOk ? "ok   " : "FALHA") + " do cliente, progress sem id chega ao servidor e notificação fora da lista não");
   const all = JSON.stringify(got) + JSON.stringify(progress) + errBuf;
   const leakSecret = /SenhaFalsa9x7/.test(all);
   const leakPii = Object.entries(got).some(([id, ms]) => !["30", "31"].includes(id) && /x@y/.test(JSON.stringify(ms)));
@@ -176,7 +187,7 @@ function fase2(fail) {
       if (m.id === 2) {
         const ok = res[1].error && /ainda não terminou de iniciar/.test(text(m));
         if (!ok) fail++;
-        console.log((ok ? "ok   " : "FALHA") + " initialize com erro: consultas continuam recusadas");
+        console.log((ok ? "ok   " : "FALHA") + " initialize com erro (mesmo com result junto): consultas continuam recusadas");
         q.kill();
         fase3(fail);
       }
@@ -198,11 +209,12 @@ function fase3(fail) {
     over = true;
     const okInit = !!(res[1] && res[1].result);
     const hidden = (r) => !!r && /oculto/.test(text(r)) && !/x@y/.test(JSON.stringify(all));
-    for (const [ok, label] of [[okInit, "initialize cancelado: a resposta chega e o lançador fica pronto"], [hidden(res[2]), "erro do servidor sem id no prd: vai para o único pedido, com detalhe oculto"], [hidden(res[3]), "erro do servidor sem id no dev livre: detalhe oculto mesmo assim"]]) {
+    const twoOk = !!(res[4] && res[4].result) && !res[5] && !/x@y/.test(JSON.stringify(all));
+    for (const [ok, label] of [[okInit, "initialize cancelado: a resposta chega e o lançador fica pronto"], [hidden(res[2]), "erro do servidor sem id no prd: vai para o único pedido, com detalhe oculto"], [hidden(res[3]), "erro do servidor sem id no dev livre: detalhe oculto mesmo assim"], [twoOk, "erro do servidor sem id com dois pedidos em andamento: descartado, o ping volta normal"]]) {
       if (!ok) fail++;
       console.log((ok ? "ok   " : "FALHA") + " " + label);
     }
-    console.log(fail ? fail + " falha(s)" : "todos passaram (" + (expect.length + 11) + ")");
+    console.log(fail ? fail + " falha(s)" : "todos passaram (" + (expect.length + 12) + ")");
     q.kill();
     process.exit(fail ? 1 : 0);
   };
@@ -213,7 +225,11 @@ function fase3(fail) {
       const m = JSON.parse(b3.slice(0, k)); b3 = b3.slice(k + 1); res[m.id] = m; all.push(m);
       if (m.id === 1) s3({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "aggregate", arguments: { connectionId: "prd", database: "MDbUnifier", collection: "semid", pipeline: pipe } } });
       if (m.id === 2) s3({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "aggregate", arguments: { connectionId: "dev", database: "MDbUnifierDev", collection: "semid", pipeline: pipe } } });
-      if (m.id === 3) done();
+      if (m.id === 3) {
+        s3({ jsonrpc: "2.0", id: 4, method: "ping" });
+        s3({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "aggregate", arguments: { connectionId: "prd", database: "MDbUnifier", collection: "semid", pipeline: pipe } } });
+      }
+      if (m.id === 4) setTimeout(done, 300);
     }
   });
   s3({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } });

@@ -464,10 +464,14 @@ function main() {
         else say("resposta do cliente sem pedido do servidor descartada.");
         continue;
       }
-      if (typeof msg.method === "string" && msg.id === undefined && CLIENT_NOTIFICATIONS.has(msg.method)) { child.stdin.write(out); continue; }
-      if (msg.id === undefined) { say("notificação não permitida descartada."); continue; }
-      if (!METHODS.has(msg.method)) { if (msg.id !== undefined) reply({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Método não permitido pelo lançador: " + msg.method } }); continue; }
+      if (typeof msg.method !== "string") {
+        if (validId) reply({ jsonrpc: "2.0", id: msg.id, error: { code: -32600, message: "Mensagem sem method válido, recusada pelo lançador." } });
+        else say("mensagem sem method válido descartada.");
+        continue;
+      }
+      if (msg.id === undefined) { if (CLIENT_NOTIFICATIONS.has(msg.method)) child.stdin.write(out); else say("notificação não permitida descartada."); continue; }
       if (!validId) { say("pedido sem id válido descartado."); continue; }
+      if (!METHODS.has(msg.method)) { reply({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Método não permitido pelo lançador: " + msg.method } }); continue; }
       const clientKey = JSON.stringify(msg.id);
       if (byClientId.has(clientKey)) { reply({ jsonrpc: "2.0", id: msg.id, error: { code: -32600, message: "Já existe um pedido em andamento com este id." } }); continue; }
       if (inflight.size >= MAX_INFLIGHT) { reply({ jsonrpc: "2.0", id: msg.id, error: { code: -32600, message: "Pedidos demais em andamento." } }); continue; }
@@ -510,7 +514,8 @@ function main() {
       const o = toLine(m);
       if (o) { serverPending.add(JSON.stringify(m.id)); process.stdout.write(mask(o)); return; }
     }
-    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "Não permitido pelo lançador." } }) + "\n");
+    if (typeof m.id === "string" || typeof m.id === "number") child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "Não permitido pelo lançador." } }) + "\n");
+    else say("pedido do servidor sem id válido descartado.");
   };
   /**
    * Forwards one line from the server: drops answers nobody is waiting for (an error without id goes to the request
@@ -529,7 +534,7 @@ function main() {
     inflight.delete(key);
     byClientId.delete(entry.clientKey);
     m.id = entry.clientId;
-    if (entry.method === "initialize" && isObj(m.result)) ready = true;
+    if (!fromNull && m.error === undefined && entry.method === "initialize" && isObj(m.result)) ready = true;
     let obj = m;
     if (fromNull) {
       obj = { jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "O servidor devolveu um erro sem id; o detalhe fica oculto pelo lançador." } };

@@ -22,6 +22,7 @@ const idFor = (line) => {
   const m = scope.ID_AT_START.exec(head) || scope.ID_AT_END.exec(tail);
   return m ? m[1] : null;
 };
+const PAD = "a".repeat(2000);
 const cases = [
   ["id só dentro de params", '{"method":"x","params":{"id":5}}', null],
   ["id dentro de lista em params", '{"method":"x","params":[{"id":5}]}', null],
@@ -35,6 +36,10 @@ const cases = [
   ["id com decimal", '{"jsonrpc":"2.0","id":1.5,"method":"x","params":{}}', null],
   ["resposta do cliente com method dentro de result", '{"jsonrpc":"2.0","id":3,"result":{"method":"x","roots":[]}}', null],
   ["method só dentro de params", '{"jsonrpc":"2.0","id":3,"params":{"method":"x"}}', null],
+  ["linha longa com id no fim", '{"method":"x","params":{"pad":"' + PAD + '"},"jsonrpc":"2.0","id":9}', "9"],
+  ["linha longa com id no começo", '{"jsonrpc":"2.0","id":10,"method":"x","params":{"pad":"' + PAD + '"}}', "10"],
+  ["linha longa com id só dentro de params no fim", '{"method":"x","params":{"pad":"' + PAD + '","id":5}}', null],
+  ["linha longa com method só depois do começo", '{"jsonrpc":"2.0","params":{"pad":"' + PAD + '"},"method":"x","id":11}', null],
 ];
 let fail = 0;
 for (const [label, line, want] of cases) {
