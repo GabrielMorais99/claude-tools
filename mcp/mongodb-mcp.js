@@ -98,7 +98,7 @@ function checkFilter(filter, fields, depth, budget) {
       continue;
     }
     if (key.startsWith("$")) return key + " não é permitido no filtro";
-    if (!fields.includes(key)) return "o campo " + key + " não está em MONGODB_MCP_CAMPOS (hoje: " + (fields.join(", ") || "nenhum") + ")";
+    if (!fields.includes(key)) return "o campo " + key + " não está na lista de campos liberados (" + fields.length + " campos, em mongodb-mcp-campos.txt)";
     if (--budget.left < 0) return "filtro com valores demais";
     if (isLiteral(val)) continue;
     if (!isObj(val)) return "o valor do campo " + key + " não é permitido";
@@ -121,9 +121,10 @@ function checkGroup(group, groupable) {
   const id = group._id;
   if (id !== null) {
     if (isObj(id) && (!Object.keys(id).length || Object.keys(id).some((k) => !NAME_OK.test(k)))) return "_id do $group inválido";
+    if (isObj(id) && Object.keys(id).length > 3) return "o _id do $group aceita no máximo 3 campos";
     for (const ref of isObj(id) ? Object.values(id) : [id]) {
       const m = typeof ref === "string" ? FIELD_REF.exec(ref) : null;
-      if (!m || !groupable.includes(m[1])) return "o _id do $group só pode ser null ou campos de MONGODB_MCP_CAMPOS (hoje: " + (groupable.join(", ") || "nenhum") + ")";
+      if (!m || !groupable.includes(m[1])) return "o _id do $group só pode ser null ou campos da lista de liberados (" + (m ? m[1] : String(ref)) + " não está; " + groupable.length + " campos, em mongodb-mcp-campos.txt)";
     }
   }
   for (const [out, acc] of Object.entries(group)) {
@@ -146,21 +147,49 @@ function checkGroup(group, groupable) {
 function checkGroupedPipeline(pipeline, groupable) {
   groupable = groupable || GROUPABLE;
   if (!Array.isArray(pipeline) || !pipeline.length) return "o pipeline precisa ser uma lista de estágios";
+  if (pipeline.length > 8) return "o pipeline aceita no máximo 8 estágios";
+  const budget = { left: MAX_LITERALS };
   let grouped = false, after = groupable;
   for (const stage of pipeline) {
     const keys = isObj(stage) ? Object.keys(stage) : [];
     if (keys.length !== 1) return "cada estágio precisa ter exatamente um operador";
     const op = keys[0], x = stage[op];
     let why = null;
-    if (op === "$match") why = checkFilter(x, grouped ? after : groupable);
+    if (op === "$match") why = checkFilter(x, grouped ? after : groupable, 0, budget);
     else if (!grouped && op === "$group") { why = checkGroup(x, groupable); grouped = true; if (!why) after = ["_id"].concat(Object.keys(x).filter((k) => k !== "_id"), isObj(x._id) ? Object.keys(x._id).map((k) => "_id." + k) : []); }
     else if (!grouped && op === "$count") { why = typeof x === "string" && NAME_OK.test(x) ? null : "$count precisa de um nome simples"; grouped = true; after = [x]; }
     else if (grouped && op === "$sort") why = isObj(x) && Object.keys(x).length && Object.values(x).every((d) => d === 1 || d === -1) ? null : "$sort só aceita 1 ou -1";
-    else if (grouped && (op === "$limit" || op === "$skip")) why = Number.isInteger(x) && x >= 0 ? null : op + " precisa de um inteiro";
+    else if (grouped && op === "$limit") why = Number.isInteger(x) && x >= 1 && x <= 500 ? null : "$limit vai de 1 a 500";
+    else if (grouped && op === "$skip") why = Number.isInteger(x) && x >= 0 && x <= 1000 ? null : "$skip vai de 0 a 1000";
     else why = op + (grouped ? " não é permitido depois do $group ou $count" : " não é permitido antes do $group ou $count");
     if (why) return why;
   }
   return grouped ? null : "o pipeline precisa ter $group ou $count";
+}
+
+/**
+ * Returns null when size arguments stay small: sampleSize 1-50 and responseBytesLimit 1 byte to 1 MB.
+ */
+function checkSizes(args) {
+  if (args.sampleSize !== undefined && !(Number.isInteger(args.sampleSize) && args.sampleSize >= 1 && args.sampleSize <= 50)) return "sampleSize vai de 1 a 50";
+  if (args.responseBytesLimit !== undefined && !(Number.isInteger(args.responseBytesLimit) && args.responseBytesLimit >= 1 && args.responseBytesLimit <= 1048576)) return "responseBytesLimit vai de 1 a 1048576";
+  return null;
+}
+
+/**
+ * Returns null when every explained method is a count or a grouped aggregate that would itself be allowed.
+ */
+function checkExplainMethods(method, fields) {
+  if (!Array.isArray(method) || !method.length) return "explain precisa de method";
+  for (const m of method) {
+    const a = isObj(m) && isObj(m.arguments) ? m.arguments : {};
+    const why = !isObj(m) ? "method inválido"
+      : m.name === "count" ? checkFilter(a.query, fields)
+      : m.name === "aggregate" ? checkGroupedPipeline(a.pipeline, fields)
+      : "explain fora do escopo livre só aceita count e aggregate";
+    if (why) return why;
+  }
+  return null;
 }
 
 /**
@@ -188,10 +217,10 @@ function judgeToolCall(name, args, free, groupable) {
   const scope = args.connectionId + "/" + args.database;
   if ((free || FREE).includes(scope)) return { why: null, restricted: false };
   const deny = (why) => ({ why: why ? name + " em " + scope + ": " + why : null, restricted: true });
-  if (METADATA.has(name)) return deny(null);
+  if (METADATA.has(name)) return deny(checkSizes(args));
   if (name === "count") return deny(checkFilter(args.query, groupable || GROUPABLE));
-  if (name === "aggregate") return deny(checkGroupedPipeline(args.pipeline, groupable || GROUPABLE));
-  if (name === "explain") return deny(args.verbosity === undefined || args.verbosity === "queryPlanner" ? null : "só verbosity queryPlanner, que não executa a consulta");
+  if (name === "aggregate") return deny(checkSizes(args) || checkGroupedPipeline(args.pipeline, groupable || GROUPABLE));
+  if (name === "explain") return deny(args.verbosity !== undefined && args.verbosity !== "queryPlanner" ? "só verbosity queryPlanner, que não executa a consulta" : checkExplainMethods(args.method, groupable || GROUPABLE));
   return { why: name + " não é permitido em " + scope, restricted: true };
 }
 
@@ -287,51 +316,75 @@ function main() {
 
   const child = spawn(process.execPath, [SERVER].concat(ARGS), { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
   const MAX_LINE = 1024 * 1024;
-  const hidden = new Map();
-  let ready = false;
+  const inflight = new Map();
+  let ready = false, dropping = false;
   const reply = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
-  const refuse = (id, why) => reply({ jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: "Recusado pelo lançador: " + why + ". Fora de " + FREE.join(", ") + " valem count (filtro só com igualdade, $in, $exists e faixa de número ou data), list-*, db-stats, collection-schema, explain com queryPlanner e aggregate no formato [$match] + $group/$count + [$sort/$limit/$skip/$match], com filtro, _id e somas só em campos de MONGODB_MCP_CAMPOS e só {$sum: 1}, {$count: {}}, $sum ou $avg." }] } });
+  const toolError = (id, text) => ({ jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text }] } });
+  const refuse = (id, why) => reply(toolError(id, "Recusado pelo lançador: " + why + ". Fora de " + FREE.join(", ") + " valem count (filtro só com igualdade, $in, $exists e faixa de número ou data), list-*, db-stats, collection-schema, explain com queryPlanner e aggregate no formato [$match] + $group/$count + [$sort/$limit/$skip/$match], com filtro, _id e somas só em campos liberados e só {$sum: 1}, {$count: {}}, $sum ou $avg."));
   let inBuf = "", outBuf = "";
   process.stdin.setEncoding("utf8");
   child.stdout.setEncoding("utf8");
+  process.stdout.on("error", () => child.kill());
   process.stdin.on("data", (d) => {
     inBuf += d;
-    if (Buffer.byteLength(inBuf, "utf8") > MAX_LINE && inBuf.indexOf("\n") < 0) { say("mensagem maior que 1 MB descartada."); inBuf = ""; return; }
     let k;
     while ((k = inBuf.indexOf("\n")) >= 0) {
       const line = inBuf.slice(0, k + 1);
       inBuf = inBuf.slice(k + 1);
+      if (dropping) { dropping = false; continue; }
       if (!line.trim()) continue;
       if (Buffer.byteLength(line, "utf8") > MAX_LINE) { say("mensagem maior que 1 MB descartada."); continue; }
       let msg;
       try { msg = JSON.parse(line); } catch { say("linha que não é JSON descartada."); continue; }
       if (!isObj(msg)) { say("mensagem em lote ou inválida descartada."); continue; }
-      if (typeof msg.method !== "string") { child.stdin.write(line); continue; }
-      if (msg.method.startsWith("notifications/")) { child.stdin.write(line); continue; }
+      const out = JSON.stringify(msg) + "\n";
+      if (typeof msg.method !== "string" || msg.method.startsWith("notifications/")) { child.stdin.write(out); continue; }
       if (!METHODS.has(msg.method)) { if (msg.id !== undefined) reply({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Método não permitido pelo lançador: " + msg.method } }); continue; }
+      if (msg.id === undefined || msg.id === null) { say("pedido sem id descartado."); continue; }
+      const key = JSON.stringify(msg.id);
+      if (inflight.has(key)) { reply({ jsonrpc: "2.0", id: msg.id, error: { code: -32600, message: "Já existe um pedido em andamento com este id." } }); continue; }
+      if (inflight.size >= 200) { reply({ jsonrpc: "2.0", id: msg.id, error: { code: -32600, message: "Pedidos demais em andamento." } }); continue; }
+      let entry = { restricted: false, tool: null };
       if (msg.method === "tools/call") {
+        if (!ready) { refuse(msg.id, "o servidor ainda não terminou de iniciar"); continue; }
         const p = isObj(msg.params) ? msg.params : {};
         const verdict = judgeToolCall(p.name, p.arguments);
-        if (verdict.why) { if (msg.id !== undefined) refuse(msg.id, verdict.why); continue; }
-        if (verdict.restricted && msg.id !== undefined) { const key = JSON.stringify(msg.id); hidden.set(key, (hidden.get(key) || 0) + 1); }
+        if (verdict.why) { refuse(msg.id, verdict.why); continue; }
+        entry = { restricted: verdict.restricted, tool: p.name };
       }
-      child.stdin.write(line);
+      inflight.set(key, entry);
+      child.stdin.write(out);
     }
+    if (Buffer.byteLength(inBuf, "utf8") > MAX_LINE) { say("mensagem maior que 1 MB descartada."); inBuf = ""; dropping = true; }
   });
-  process.stdin.on("end", () => { child.stdin.end(); });
+  process.stdin.on("end", () => { child.stdin.end(); setTimeout(() => child.kill(), 5000).unref(); });
   child.stdin.on("error", () => { });
   /**
-   * Forwards one line from the server: masks URIs and hides the error text of calls outside the free scope.
+   * True for a value the guard lets out of a restricted aggregate: a scalar, or an Extended JSON wrapper of one.
+   */
+  const isScalarOut = (v) => v === null || ["string", "number", "boolean"].includes(typeof v)
+    || (isObj(v) && Object.keys(v).length === 1 && Object.keys(v)[0].startsWith("$") && ["string", "number"].includes(typeof Object.values(v)[0]));
+  /**
+   * True when every row of a restricted aggregate only carries scalars (and an _id of scalars).
+   */
+  const rowsAreScalar = (docs) => Array.isArray(docs) && docs.every((d) => isObj(d) && Object.entries(d).every(([k, v]) =>
+    k === "_id" && isObj(v) && !isScalarOut(v) ? Object.values(v).every(isScalarOut) : isScalarOut(v)));
+  /**
+   * Forwards one line from the server: masks URIs, hides error texts and refuses non-scalar rows outside the free scope.
    */
   const forward = (line) => {
-    let out = line;
+    let out = line.endsWith("\n") ? line : line + "\n";
     try {
       const m = JSON.parse(line);
-      const key = isObj(m) && m.id !== undefined ? JSON.stringify(m.id) : null;
-      if (key && hidden.has(key) && m.method === undefined) {
-        if (hidden.get(key) > 1) hidden.set(key, hidden.get(key) - 1); else hidden.delete(key);
+      const key = isObj(m) && m.id !== undefined && m.method === undefined ? JSON.stringify(m.id) : null;
+      const entry = key ? inflight.get(key) : null;
+      if (key) inflight.delete(key);
+      if (entry && entry.restricted) {
         if (m.error || (isObj(m.result) && m.result.isError)) {
-          out = JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { isError: true, content: [{ type: "text", text: "A consulta falhou no servidor. O detalhe do erro fica oculto fora de " + FREE.join(", ") + ", porque pode conter valores de documentos." }] } }) + "\n";
+          out = JSON.stringify(toolError(m.id, "A consulta falhou no servidor. O detalhe do erro fica oculto fora de " + FREE.join(", ") + ", porque pode conter valores de documentos.")) + "\n";
+        } else if (entry.tool === "aggregate") {
+          const sc = isObj(m.result) ? m.result.structuredContent : null;
+          if (!isObj(sc) || !rowsAreScalar(sc.documents)) out = JSON.stringify(toolError(m.id, "Resultado recusado pelo lançador: veio subdocumento, lista ou formato desconhecido numa agregação fora de " + FREE.join(", ") + ".")) + "\n";
         }
       }
     } catch { }
@@ -347,9 +400,10 @@ function main() {
   let pending = "";
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (d) => {
+    if (ready) { pending = ""; return; }
     pending += d;
     const i = pending.lastIndexOf("\n");
-    if (i >= 0) { if (!ready) process.stderr.write(mask(pending.slice(0, i + 1))); pending = pending.slice(i + 1); }
+    if (i >= 0) { process.stderr.write(mask(pending.slice(0, i + 1))); pending = pending.slice(i + 1); }
   });
   child.on("close", (code) => {
     if (pending && !ready) process.stderr.write(mask(pending));
