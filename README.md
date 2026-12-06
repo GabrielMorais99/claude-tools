@@ -58,9 +58,10 @@ Testes, em `mcp/testes`:
 
 ```powershell
 node mcp\testes\trava-unit.js
+node mcp\testes\id-linha-grande.js
 node mcp\testes\barreira\teste-barreira.js
 node mcp\testes\ponta-a-ponta.js
 node mcp\testes\uso-real.js
 ```
 
-Os dois primeiros não usam banco nem credencial. O da barreira copia o lançador para uma pasta temporária, troca a leitura do cofre por URIs falsas e põe um servidor falso no lugar do MongoDB MCP. Os dois últimos usam o lançador instalado em `~/.claude/mcp` e as conexões reais do cofre, só com coleção inexistente ou contagem agrupada, e não mostram senha nem documento. `MONGODB_MCP_LAUNCHER` aponta qualquer um deles para outro arquivo do lançador.
+Os três primeiros não usam banco nem credencial. O da barreira copia o lançador para uma pasta temporária, troca a leitura do cofre por URIs falsas e põe um servidor falso no lugar do MongoDB MCP. Os dois últimos usam o lançador instalado em `~/.claude/mcp` e as conexões reais do cofre, só com coleção inexistente ou contagem agrupada, e não mostram senha nem documento. `MONGODB_MCP_LAUNCHER` aponta qualquer um deles para outro arquivo do lançador.

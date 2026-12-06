@@ -200,7 +200,7 @@ function isNumberOut(v) {
   if (v === null || typeof v === "number") return true;
   if (!isObj(v) || Object.keys(v).length !== 1) return false;
   const [k, x] = Object.entries(v)[0];
-  return k in EJSON_NUMBER && typeof x === "string" && EJSON_NUMBER[k].test(x);
+  return Object.prototype.hasOwnProperty.call(EJSON_NUMBER, k) && typeof x === "string" && EJSON_NUMBER[k].test(x);
 }
 
 /**
@@ -384,6 +384,8 @@ function main() {
   const MAX_LINE = 1024 * 1024, MAX_OUT = 64 * 1024 * 1024, MAX_INFLIGHT = 200;
   const SERVER_NOTIFICATIONS = new Set(["notifications/tools/list_changed", "notifications/resources/list_changed", "notifications/prompts/list_changed", "notifications/progress"]);
   const SERVER_REQUESTS = new Set(["ping", "roots/list"]);
+  const CLIENT_NOTIFICATIONS = new Set(["notifications/initialized", "notifications/roots/list_changed", "notifications/progress"]);
+  const serverPending = new Set();
   const LIMIT_KEYS = new Set(["config.maxDocumentsPerQuery", "config.maxBytesPerQuery", "tool.responseBytesLimit"]);
   const inflight = new Map(), byClientId = new Map();
   let ready = false, dropping = false, closing = false, outDead = false, nextId = 0;
@@ -403,7 +405,27 @@ function main() {
     try { child.stdin.end(); } catch { }
     setTimeout(() => child.kill(), graceMs).unref();
   };
-  let inBuf = "", outBuf = "";
+  let inBuf = "", outBuf = "", dropHead = "", dropTail = "";
+  const EDGE = 512;
+  const ID_JSON = String.raw`(-?\d+|"(?:[^"\\]|\\.)*")`;
+  const TOP_KEY = String.raw`(?:"jsonrpc"\s*:\s*"2\.0"|"method"\s*:\s*"(?:[^"\\]|\\.)*"|"id"\s*:\s*` + ID_JSON + String.raw`(?=\s*[,}]))\s*,\s*`;
+  const METHOD_AT_START = new RegExp(String.raw`^\s*\{\s*(?:` + TOP_KEY + String.raw`){0,2}"method"\s*:`);
+  const ID_AT_START = new RegExp(String.raw`^\s*\{\s*(?:(?:"jsonrpc"\s*:\s*"2\.0"|"method"\s*:\s*"(?:[^"\\]|\\.)*")\s*,\s*){0,2}"id"\s*:\s*` + ID_JSON + String.raw`(?=\s*[,}])`);
+  const ID_AT_END = new RegExp(String.raw`[{,]\s*"id"\s*:\s*` + ID_JSON + String.raw`\s*\}\s*$`);
+  /**
+   * Answers a client request dropped for being over 1 MB when its method is a top-level key in the first bytes and
+   * its id can be read at the start or at the end of the line (where JSON-RPC clients put them), so the client gets
+   * an error instead of waiting for a timeout. Responses and lines whose id cannot be read are only dropped.
+   */
+  const refuseHuge = (head, tail) => {
+    say("mensagem maior que 1 MB descartada.");
+    if (!METHOD_AT_START.test(head)) return;
+    const found = ID_AT_START.exec(head) || ID_AT_END.exec(tail);
+    if (!found) return;
+    let id;
+    try { id = JSON.parse(found[1]); } catch { return; }
+    reply({ jsonrpc: "2.0", id, error: { code: -32600, message: "Mensagem maior que 1 MB, recusada pelo lançador." } });
+  };
   process.stdin.setEncoding("utf8");
   child.stdout.setEncoding("utf8");
   process.stdout.on("error", () => child.kill());
@@ -413,9 +435,9 @@ function main() {
     while ((k = inBuf.indexOf("\n")) >= 0) {
       const line = inBuf.slice(0, k + 1);
       inBuf = inBuf.slice(k + 1);
-      if (dropping) { dropping = false; continue; }
+      if (dropping) { dropping = false; refuseHuge(dropHead, (dropTail + line).slice(-EDGE)); continue; }
       if (!line.trim()) continue;
-      if (Buffer.byteLength(line, "utf8") > MAX_LINE) { say("mensagem maior que 1 MB descartada."); continue; }
+      if (Buffer.byteLength(line, "utf8") > MAX_LINE) { refuseHuge(line.slice(0, EDGE), line.slice(-EDGE)); continue; }
       let msg;
       try { msg = JSON.parse(line); } catch { say("linha que não é JSON descartada."); continue; }
       if (!isObj(msg)) { say("mensagem em lote ou inválida descartada."); continue; }
@@ -424,7 +446,7 @@ function main() {
         const rid = isObj(msg.params) ? msg.params.requestId : undefined;
         const clientKey = typeof rid === "string" || typeof rid === "number" ? JSON.stringify(rid) : null;
         const internal = clientKey ? byClientId.get(clientKey) : undefined;
-        if (internal === undefined) continue;
+        if (internal === undefined || inflight.get(internal).method === "initialize") continue;
         byClientId.delete(clientKey);
         inflight.delete(internal);
         child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: internal } }) + "\n");
@@ -436,7 +458,14 @@ function main() {
         else say("mensagem aninhada demais descartada.");
         continue;
       }
-      if (typeof msg.method !== "string" || msg.method.startsWith("notifications/")) { child.stdin.write(out); continue; }
+      if (msg.method === undefined) {
+        const key = validId ? JSON.stringify(msg.id) : null;
+        if (key && serverPending.has(key) && (msg.result !== undefined || msg.error !== undefined)) { serverPending.delete(key); child.stdin.write(out); }
+        else say("resposta do cliente sem pedido do servidor descartada.");
+        continue;
+      }
+      if (typeof msg.method === "string" && msg.id === undefined && CLIENT_NOTIFICATIONS.has(msg.method)) { child.stdin.write(out); continue; }
+      if (msg.id === undefined) { say("notificação não permitida descartada."); continue; }
       if (!METHODS.has(msg.method)) { if (msg.id !== undefined) reply({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Método não permitido pelo lançador: " + msg.method } }); continue; }
       if (!validId) { say("pedido sem id válido descartado."); continue; }
       const clientKey = JSON.stringify(msg.id);
@@ -458,7 +487,12 @@ function main() {
       byClientId.set(clientKey, internal);
       child.stdin.write(JSON.stringify(Object.assign({}, msg, { id: internal })) + "\n");
     }
-    if (Buffer.byteLength(inBuf, "utf8") > MAX_LINE) { say("mensagem maior que 1 MB descartada."); inBuf = ""; dropping = true; }
+    if (Buffer.byteLength(inBuf, "utf8") > MAX_LINE) {
+      if (!dropping) { dropHead = inBuf.slice(0, EDGE); dropTail = ""; }
+      dropTail = (dropTail + inBuf).slice(-EDGE);
+      inBuf = "";
+      dropping = true;
+    }
   });
   process.stdin.on("end", () => shutdown(5000));
   child.stdin.on("error", () => { });
@@ -472,11 +506,15 @@ function main() {
    */
   const fromServer = (m) => {
     if (m.id === undefined) { if (SERVER_NOTIFICATIONS.has(m.method)) { const o = toLine(m); if (o) process.stdout.write(mask(o)); } return; }
-    if (SERVER_REQUESTS.has(m.method)) { const o = toLine(m); if (o) process.stdout.write(mask(o)); return; }
+    if (SERVER_REQUESTS.has(m.method) && (typeof m.id === "string" || typeof m.id === "number") && serverPending.size < MAX_INFLIGHT) {
+      const o = toLine(m);
+      if (o) { serverPending.add(JSON.stringify(m.id)); process.stdout.write(mask(o)); return; }
+    }
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "Não permitido pelo lançador." } }) + "\n");
   };
   /**
-   * Forwards one line from the server: drops answers nobody is waiting for, gives back the client's own id,
+   * Forwards one line from the server: drops answers nobody is waiting for (an error without id goes to the request
+   * in flight when there is only one, so the client does not wait for a timeout), gives back the client's own id,
    * masks URIs, hides error texts and only lets out restricted aggregate rows that match the shape of the request.
    */
   const forward = (line) => {
@@ -484,21 +522,27 @@ function main() {
     try { m = JSON.parse(line); } catch { say("linha do servidor que não é JSON descartada."); return; }
     if (!isObj(m)) { say("resposta do servidor inválida descartada."); return; }
     if (typeof m.method === "string") { fromServer(m); return; }
-    const entry = typeof m.id === "number" ? inflight.get(m.id) : undefined;
+    const fromNull = m.id === null && m.error !== undefined && inflight.size === 1;
+    const key = fromNull ? inflight.keys().next().value : m.id;
+    const entry = typeof key === "number" ? inflight.get(key) : undefined;
     if (!entry) { say("resposta sem pedido em andamento descartada."); return; }
-    inflight.delete(m.id);
+    inflight.delete(key);
     byClientId.delete(entry.clientKey);
     m.id = entry.clientId;
     if (entry.method === "initialize" && isObj(m.result)) ready = true;
     let obj = m;
-    if (entry.restricted) {
+    if (fromNull) {
+      obj = { jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "O servidor devolveu um erro sem id; o detalhe fica oculto pelo lançador." } };
+    } else if (entry.restricted) {
       const failed = m.error !== undefined || !isObj(m.result) || m.result.isError;
       if (failed) {
         obj = toolError(m.id, "A consulta falhou no servidor. O detalhe do erro fica oculto fora de " + FREE.join(", ") + ", porque pode conter valores de documentos.");
       } else if (entry.tool === "aggregate") {
         const sc = m.result.structuredContent;
         const docs = isObj(sc) ? sc.documents : null;
-        if (rowsMatchShape(docs, entry.shape)) {
+        let matches = false;
+        try { matches = rowsMatchShape(docs, entry.shape); } catch { matches = false; }
+        if (matches) {
           const count = typeof sc.count === "number" || sc.count === "indeterminate" ? sc.count : docs.length;
           const appliedLimits = Array.isArray(sc.appliedLimits) ? sc.appliedLimits.filter((x) => LIMIT_KEYS.has(x)) : [];
           obj = { jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: rowsText(docs) }], structuredContent: { documents: docs, count, appliedLimits } } };

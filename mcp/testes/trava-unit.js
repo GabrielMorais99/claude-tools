@@ -103,6 +103,7 @@ for (const [label, name, args, allowed] of cases) {
   console.log((ok ? "ok   " : "FALHA") + " " + label + (why ? " -> " + why : ""));
 }
 const sh = (p) => L.groupShape(p);
+const safe = (f) => { try { return f(); } catch { return "lançou exceção"; } };
 const shapeCases = [
   ["_id escalar com objeto no lugar", L.rowsMatchShape([{ _id: { email: "x@y" }, n: 1 }], sh([{ $group: { _id: "$status", n: { $sum: 1 } } }])), false],
   ["_id escalar correto", L.rowsMatchShape([{ _id: "a", n: 1 }, { _id: null, n: 2 }], sh([{ $group: { _id: "$status", n: { $sum: 1 } } }])), true],
@@ -122,6 +123,12 @@ const shapeCases = [
   ["número EJSON em saída de soma", L.rowsMatchShape([{ _id: "a", n: { $numberLong: "5" } }], sh([{ $group: { _id: "$status", n: { $sum: 1 } } }])), true],
   ["linha vazia", L.rowsMatchShape([{}], sh([{ $group: { _id: "$status", n: { $sum: 1 } } }])), false],
   ["linha sem _id", L.rowsMatchShape([{ n: 1 }], sh([{ $group: { _id: "$status", n: { $sum: 1 } } }])), false],
+  ["chave de protótipo em saída numérica", safe(() => L.isNumberOut({ toString: "x@y" })), false],
+  ["chave constructor em saída numérica", safe(() => L.isNumberOut({ constructor: "1" })), false],
+  ["chave de protótipo no _id", safe(() => L.isScalarOut({ toString: "x@y" })), false],
+  ["linha com chave de protótipo", safe(() => L.rowsMatchShape([{ _id: "a", n: { hasOwnProperty: "x@y" } }], sh([{ $group: { _id: "$status", n: { $sum: 1 } } }]))), false],
+  ["list-databases é restrito (erro oculto)", L.judgeToolCall("list-databases", { connectionId: "prd" }, FREE, G).restricted, true],
+  ["list-connections é restrito (erro oculto)", L.judgeToolCall("list-connections", {}, FREE, G).restricted, true],
 ];
 for (const [label, got, want] of shapeCases) { const ok = got === want; if (!ok) fail++; console.log((ok ? "ok   " : "FALHA") + " forma: " + label); }
 let deep = {}; let cur = deep; for (let i = 0; i < 100000; i++) { cur.a = {}; cur = cur.a; }
