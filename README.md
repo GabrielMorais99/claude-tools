@@ -47,3 +47,7 @@ claude mcp add --scope user mongodb -- node "C:/Users/<usuario>/.claude/mcp/mong
 ```
 
 O script pede a URI sem mostrar na tela. Também tem `-Listar`, que mostra só os nomes, e `-Remover <nome>`.
+
+Trava do lançador: só a conexão e o banco de `MONGODB_MCP_LIVRE` (padrão `dev/MDbUnifierDev`) ficam livres. No resto valem `list-*`, `db-stats`, `collection-schema` (nomes e tipos), `explain` com `queryPlanner`, `count` com filtro simples e `aggregate` no formato `[$match]` + `$group`/`$count` + `[$sort/$limit/$skip/$match]`. Filtros, `_id` do `$group`, `$sum` e `$avg` só podem usar campos listados em `MONGODB_MCP_CAMPOS` (vazio por padrão, então só a contagem total passa). `$in` aceita até 50 valores. Só valem `{$sum: 1}`, `{$count: {}}`, `$sum` e `$avg`. O texto de erro dessas chamadas é trocado por uma mensagem genérica, porque erro do Mongo pode citar valores.
+
+A lista de campos pode ficar em `mcp/mongodb-mcp-campos.txt` (um por linha), copiado para a pasta do lançador. A lista deste repositório tem 318 campos sem PII, montada do schema do DEV em 06/12/2026.
