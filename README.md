@@ -32,3 +32,18 @@ Testes:
 ```powershell
 node hooks/tests/hooktests.js
 ```
+
+## mcp/mongodb
+
+Lançador do [MongoDB MCP](https://github.com/mongodb-js/mongodb-mcp-server) 3.4.0 em modo só leitura. As conexões ficam no cofre de credenciais do Windows ("Credenciais da Web", recurso `mongodb-mcp`) e chegam só ao processo do servidor. A URI não vai para arquivo, para a linha de comando nem para o chat. O lançador também mascara qualquer `mongodb://` que apareça no stderr.
+
+O servidor roda com `--readOnly`, `--disableServerSideJs` e telemetria desligada. Atlas, Atlas Local, o assistente, `export` e `connect` ficam desligados. Sem conexão válida no cofre, o lançador não sobe.
+
+```powershell
+npm install --prefix "$HOME\.claude\mcp\mongodb-mcp-server" mongodb-mcp-server@3.4.0
+copy mcp\* "$HOME\.claude\mcp\"
+claude mcp add --scope user mongodb -- node "C:/Users/<usuario>/.claude/mcp/mongodb-mcp.js"
+& "$HOME\.claude\mcp\mongodb-mcp-conexao.ps1" -Nome dev
+```
+
+O script pede a URI sem mostrar na tela. Também tem `-Listar`, que mostra só os nomes, e `-Remover <nome>`.
