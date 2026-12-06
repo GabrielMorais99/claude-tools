@@ -43,6 +43,13 @@ process.stdin.on("data", (d) => {
     else if (c === "jsonerro") out({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "valor x@y inválido" } });
     else if (c === "segredo") out({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: "uri mongodb://u:SenhaFalsa9x7@127.0.0.1:1/x e senha SenhaFalsa9x7" }] } });
     else if (c === "contagem") out({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: "Found 7" }], structuredContent: { count: 7 } } });
+    else if (c === "contagemextra") out({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: "Found 3, um deles x@y" }], structuredContent: { count: 3, exemplo: "x@y" } } });
+    else if (c === "contagemtexto") out({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: "Found x@y" }], structuredContent: { count: "x@y" } } });
+    else if (c === "progresso") {
+      out({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: "p1", progress: 1, total: 2, message: "lendo x@y" } });
+      out({ jsonrpc: "2.0", method: "notifications/tools/list_changed", params: { detalhe: "x@y" } });
+      ok(m.id, SHAPES.ok);
+    }
     else ok(m.id, SHAPES[c] || []);
   }
 });
