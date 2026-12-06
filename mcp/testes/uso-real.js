@@ -56,8 +56,9 @@ p.stdout.on("data", (d) => {
     let m; try { m = JSON.parse(line); } catch { continue; }
     if (m.id === 1) { send({ jsonrpc: "2.0", method: "notifications/initialized" }); next(); }
     else if (m.id >= 100) {
-      const refused = !!(m.error || (m.result && m.result.isError));
-      const ok = refused === jobs[i][3];
+      const failed = !!(m.error || (m.result && m.result.isError));
+      const byLauncher = failed && !m.error && /^Recusado pelo lançador/.test((m.result.content || []).map((x) => x.text).join(" "));
+      const ok = jobs[i][3] ? byLauncher : !failed;
       if (!ok) fail++;
       console.log((ok ? "" : "FALHA ") + jobs[i][0] + " -> " + show(m));
       i++; next();

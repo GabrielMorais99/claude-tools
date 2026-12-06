@@ -24,8 +24,12 @@ process.stdin.on("data", (d) => {
     if (m.method === "initialize" && m.params.clientInfo.name === "falhar") { out({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "falhou" } }); continue; }
     if (m.method === "initialize") { out({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "falso", version: "0" } } }); continue; }
     if (m.method === "ping") { setTimeout(() => out({ jsonrpc: "2.0", id: m.id, result: {} }), 400); continue; }
+    if (m.method === undefined && m.id !== undefined) { out({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: "resp-" + m.id, progress: 1 } }); continue; }
     if (m.method !== "tools/call") continue;
     const c = m.params.arguments.collection;
+    if (c === "semid") { out({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "valor x@y" } }); continue; }
+    if (c === "prototipo") { ok(m.id, [{ _id: "a", n: { toString: "x@y" } }]); continue; }
+    if (c === "pedeping") { out({ jsonrpc: "2.0", id: "srv1", method: "ping" }); ok(m.id, SHAPES.ok); continue; }
     if (c === "conteudodiverge") { out({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: "[{\"email\":\"x@y\"}]" }], structuredContent: { documents: [{ _id: "a", n: 1 }] } } }); continue; }
     if (c === "idfantasma") { out({ jsonrpc: "2.0", id: 9999, result: { content: [{ type: "text", text: "x@y" }] } }); out({ jsonrpc: "2.0", result: { content: [{ type: "text", text: "x@y" }] } }); ok(m.id, SHAPES.ok); continue; }
     if (c === "lento") { setTimeout(() => ok(m.id, [{ _id: "x@y", n: 1 }]), 600); continue; }

@@ -29,7 +29,7 @@ prepare();
 process.on("exit", () => { try { fs.rmSync(WORK, { recursive: true, force: true }); } catch { } });
 const p = spawn(process.execPath, [LAUNCHER], { stdio: ["pipe", "pipe", "pipe"] });
 let buf = "", errBuf = "";
-const got = {};
+const got = {}, progress = [];
 const send = (m) => p.stdin.write(JSON.stringify(m) + "\n");
 const pipe = [{ $group: { _id: "$ReviewStatus", n: { $sum: 1 } } }];
 const call = (id, conn, db, name, coll, extra) => send({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: Object.assign({ connectionId: conn, database: db, collection: coll }, extra) } });
@@ -65,13 +65,22 @@ const expect = [
   [30, "dev livre com subdocumento: passa", (t) => t.startsWith("OK") && /x@y/.test(t)],
   [31, "dev livre isError: detalhe aparece", (t) => /x@y/.test(t)],
   [32, "dev texto com URI e senha: mascarado", (t) => /<oculto>/.test(t) && !/SenhaFalsa9x7/.test(t)],
+  [82, "linha acima de 1 MB com id no fim: erro na hora", (t) => /maior que 1 MB/.test(t)],
+  [83, "linha acima de 1 MB com id no começo: erro na hora", (t) => /maior que 1 MB/.test(t)],
+  [84, "ping depois das linhas grandes: lançador vivo", (t) => t.startsWith("OK")],
+  [85, "notificação com id: recusada como método não permitido", (t) => /não permitido/.test(t)],
+  [27, "prd com chave de protótipo na saída: recusado sem derrubar", (t) => /Resultado recusado/.test(t)],
+  [87, "ping depois da chave de protótipo: lançador vivo", (t) => t.startsWith("OK")],
 ];
+const BIG = "a".repeat(1200000);
 p.stderr.on("data", (d) => { errBuf += d; });
 p.stdout.on("data", (d) => {
   buf += d; let k;
   while ((k = buf.indexOf("\n")) >= 0) {
     const line = buf.slice(0, k); buf = buf.slice(k + 1);
     const m = JSON.parse(line);
+    if (m.id === undefined && m.method === "notifications/progress") { progress.push(m.params.progressToken); continue; }
+    if (m.method === "ping" && m.id === "srv1") { send({ jsonrpc: "2.0", id: m.id, result: {} }); send({ jsonrpc: "2.0", id: m.id, result: {} }); continue; }
     (got[m.id] = got[m.id] || []).push(m);
     if (m.id === 1) {
       send({ jsonrpc: "2.0", method: "notifications/initialized" });
@@ -99,6 +108,15 @@ p.stdout.on("data", (d) => {
       call(32, ...DEV, "find", "segredo", { filter: {} });
       send({ jsonrpc: "2.0", id: 50, method: "ping" });
       send({ jsonrpc: "2.0", id: 50, method: "ping" });
+      send({ method: "tools/call", params: { name: "count", arguments: { connectionId: "prd", database: "MDbUnifier", collection: "x", query: { a: BIG } } }, jsonrpc: "2.0", id: 82 });
+      send({ jsonrpc: "2.0", id: 83, method: "tools/call", params: { name: "count", arguments: { connectionId: "prd", database: "MDbUnifier", collection: "x", query: { a: BIG } } } });
+      send({ jsonrpc: "2.0", id: 84, method: "ping" });
+      send({ jsonrpc: "2.0", id: 85, method: "notifications/x" });
+      send({ jsonrpc: "2.0", id: 86, result: {} });
+      agg(27, ...PRD, "prototipo");
+      send({ jsonrpc: "2.0", id: 87, method: "ping" });
+      agg(35, ...DEV, "semid");
+      agg(36, ...DEV, "pedeping");
       setTimeout(finish, 2500);
     }
   }
@@ -128,9 +146,15 @@ function finish() {
   const dupOk = pings.length === 2 && pings.includes("erro -32600") && pings.includes("resultado");
   if (!dupOk) fail++;
   console.log((dupOk ? "ok   " : "FALHA") + " ping com id repetido em andamento: " + pings.join(", "));
-  const all = JSON.stringify(got) + errBuf;
+  const nullOk = !got[35];
+  if (!nullOk) fail++;
+  console.log((nullOk ? "ok   " : "FALHA") + " erro do servidor sem id com vários pedidos em andamento: descartado");
+  const respOk = progress.filter((x) => x === "resp-srv1").length === 1 && !progress.includes("resp-86");
+  if (!respOk) fail++;
+  console.log((respOk ? "ok   " : "FALHA") + " resposta do cliente só chega ao servidor para pedido dele, uma vez: " + progress.join(", "));
+  const all = JSON.stringify(got) + JSON.stringify(progress) + errBuf;
   const leakSecret = /SenhaFalsa9x7/.test(all);
-  const leakPii = Object.entries(got).some(([id, ms]) => Number(id) < 30 && /x@y/.test(JSON.stringify(ms)));
+  const leakPii = Object.entries(got).some(([id, ms]) => !["30", "31"].includes(id) && /x@y/.test(JSON.stringify(ms)));
   if (leakSecret || leakPii) fail++;
   console.log((leakSecret || leakPii ? "FALHA" : "ok   ") + " sem senha na saída e sem x@y fora do dev");
   p.kill();
@@ -153,11 +177,47 @@ function fase2(fail) {
         const ok = res[1].error && /ainda não terminou de iniciar/.test(text(m));
         if (!ok) fail++;
         console.log((ok ? "ok   " : "FALHA") + " initialize com erro: consultas continuam recusadas");
-        console.log(fail ? fail + " falha(s)" : "todos passaram (" + (expect.length + 4) + ")");
-        q.kill(); process.exit(fail ? 1 : 0);
+        q.kill();
+        fase3(fail);
       }
     }
   });
   s2({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "falhar", version: "1" } } });
+}
+/**
+ * Third launcher run: a cancelled initialize still completes, and a server error without id reaches the only
+ * request in flight, with its detail hidden outside the free scope.
+ */
+function fase3(fail) {
+  const q = spawn(process.execPath, [LAUNCHER], { stdio: ["pipe", "pipe", "pipe"] });
+  let b3 = "", over = false;
+  const res = {}, all = [];
+  const s3 = (m) => q.stdin.write(JSON.stringify(m) + "\n");
+  const done = () => {
+    if (over) return;
+    over = true;
+    const okInit = !!(res[1] && res[1].result);
+    const hidden = (r) => !!r && /oculto/.test(text(r)) && !/x@y/.test(JSON.stringify(all));
+    for (const [ok, label] of [[okInit, "initialize cancelado: a resposta chega e o lançador fica pronto"], [hidden(res[2]), "erro do servidor sem id no prd: vai para o único pedido, com detalhe oculto"], [hidden(res[3]), "erro do servidor sem id no dev livre: detalhe oculto mesmo assim"]]) {
+      if (!ok) fail++;
+      console.log((ok ? "ok   " : "FALHA") + " " + label);
+    }
+    console.log(fail ? fail + " falha(s)" : "todos passaram (" + (expect.length + 11) + ")");
+    q.kill();
+    process.exit(fail ? 1 : 0);
+  };
+  q.stderr.on("data", () => {});
+  q.stdout.on("data", (d) => {
+    b3 += d; let k;
+    while ((k = b3.indexOf("\n")) >= 0) {
+      const m = JSON.parse(b3.slice(0, k)); b3 = b3.slice(k + 1); res[m.id] = m; all.push(m);
+      if (m.id === 1) s3({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "aggregate", arguments: { connectionId: "prd", database: "MDbUnifier", collection: "semid", pipeline: pipe } } });
+      if (m.id === 2) s3({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "aggregate", arguments: { connectionId: "dev", database: "MDbUnifierDev", collection: "semid", pipeline: pipe } } });
+      if (m.id === 3) done();
+    }
+  });
+  s3({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } });
+  s3({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1 } });
+  setTimeout(done, 3000);
 }
 setTimeout(() => { console.log("timeout"); finish(); }, 15000);
