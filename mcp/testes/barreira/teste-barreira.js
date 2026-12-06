@@ -29,7 +29,7 @@ prepare();
 process.on("exit", () => { try { fs.rmSync(WORK, { recursive: true, force: true }); } catch { } });
 const p = spawn(process.execPath, [LAUNCHER], { stdio: ["pipe", "pipe", "pipe"] });
 let buf = "", errBuf = "";
-const got = {}, progress = [];
+const got = {}, progress = [], notes = [];
 const send = (m) => p.stdin.write(JSON.stringify(m) + "\n");
 const pipe = [{ $group: { _id: "$ReviewStatus", n: { $sum: 1 } } }];
 const call = (id, conn, db, name, coll, extra) => send({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: Object.assign({ connectionId: conn, database: db, collection: coll }, extra) } });
@@ -48,7 +48,11 @@ const expect = [
   [17, "prd sem structuredContent: recusado", (t) => /Resultado recusado/.test(t)],
   [18, "prd isError: detalhe oculto", (t) => /detalhe do erro fica oculto/.test(t)],
   [19, "prd erro JSON-RPC: detalhe oculto", (t) => /detalhe do erro fica oculto/.test(t)],
-  [20, "prd count: passa sem barreira", (t) => t.startsWith("OK") && /Found 7/.test(t)],
+  [20, "prd count: texto refeito com o número", (t) => t.startsWith("OK") && /Contagem validada pelo lançador: 7./.test(t)],
+  [28, "prd count com campo e texto a mais: só o número sai", (t) => t.startsWith("OK") && /: 3./.test(t) && !/x@y/.test(t)],
+  [29, "prd count com contagem em texto: recusado", (t) => /Resultado recusado/.test(t)],
+  [38, "dev com progresso e aviso de lista do servidor no meio: passa", (t) => t.startsWith("OK")],
+  [93, "notifications/cancelled com id: recusado como método não permitido", (t) => /não permitido/.test(t)],
   [21, "prd objeto no lugar de _id simples: recusado", (t) => /Resultado recusado/.test(t)],
   [22, "prd _id composto pedido: passa", (t) => t.startsWith("OK") && /P.1/.test(t)],
   [23, "prd campo de saída a mais: recusado", (t) => /Resultado recusado/.test(t)],
@@ -84,13 +88,18 @@ p.stdout.on("data", (d) => {
   while ((k = buf.indexOf("\n")) >= 0) {
     const line = buf.slice(0, k); buf = buf.slice(k + 1);
     const m = JSON.parse(line);
-    if (m.id === undefined && m.method === "notifications/progress") { progress.push(m.params.progressToken); continue; }
+    if (m.id === undefined && m.method === "notifications/progress") { progress.push(m.params.progressToken); notes.push(m); continue; }
+    if (m.id === undefined && m.method === "notifications/tools/list_changed") { notes.push(m); continue; }
     if (m.method === "ping" && m.id === "srv1") { send({ jsonrpc: "2.0", id: m.id, result: {} }); send({ jsonrpc: "2.0", id: m.id, result: {} }); continue; }
     (got[m.id] = got[m.id] || []).push(m);
     if (m.id === 1) {
       send({ jsonrpc: "2.0", method: "notifications/initialized" });
       ["ok", "ejson", "subdoc", "lista", "idsubdoc", "idlista", "linhalista", "semstructured", "erro", "jsonerro"].forEach((c, i) => agg(10 + i, ...PRD, c));
       call(20, ...PRD, "count", "contagem", { query: {} });
+      call(28, ...PRD, "count", "contagemextra", { query: {} });
+      call(29, ...PRD, "count", "contagemtexto", { query: {} });
+      agg(38, ...DEV, "progresso");
+      send({ jsonrpc: "2.0", id: 93, method: "notifications/cancelled", params: { requestId: 9999 } });
       agg(21, ...PRD, "idobjescalar");
       call(22, ...PRD, "aggregate", "composto", { pipeline: [{ $group: { _id: { s: "$ReviewStatus", p: "$ProjectCode" }, n: { $sum: 1 } } }] });
       agg(23, ...PRD, "chaveextra");
@@ -163,7 +172,16 @@ function finish() {
   const notifOk = progress.includes("notif-notifications/progress") && !progress.includes("notif-notifications/x");
   if (!notifOk) fail++;
   console.log((notifOk ? "ok   " : "FALHA") + " do cliente, progress sem id chega ao servidor e notificação fora da lista não");
-  const all = JSON.stringify(got) + JSON.stringify(progress) + errBuf;
+  const sc20 = got[20] && got[20][0].result && got[20][0].result.structuredContent;
+  const countShape = !!sc20 && JSON.stringify(sc20) === JSON.stringify({ count: 7 }) && JSON.stringify(got[28][0].result.structuredContent) === JSON.stringify({ count: 3 });
+  if (!countShape) fail++;
+  console.log((countShape ? "ok   " : "FALHA") + " count devolve só {count}, sem campos a mais do servidor");
+  const p1 = notes.find((n) => n.method === "notifications/progress" && n.params.progressToken === "p1");
+  const lc = notes.find((n) => n.method === "notifications/tools/list_changed");
+  const notesOk = !!p1 && JSON.stringify(p1.params) === JSON.stringify({ progressToken: "p1", progress: 1, total: 2 }) && !!lc && lc.params === undefined;
+  if (!notesOk) fail++;
+  console.log((notesOk ? "ok   " : "FALHA") + " notificações do servidor refeitas só com os campos conhecidos (sem message nem params extras)");
+  const all = JSON.stringify(got) + JSON.stringify(notes) + errBuf;
   const leakSecret = /SenhaFalsa9x7/.test(all);
   const leakPii = Object.entries(got).some(([id, ms]) => !["30", "31"].includes(id) && /x@y/.test(JSON.stringify(ms)));
   if (leakSecret || leakPii) fail++;
@@ -214,7 +232,7 @@ function fase3(fail) {
       if (!ok) fail++;
       console.log((ok ? "ok   " : "FALHA") + " " + label);
     }
-    console.log(fail ? fail + " falha(s)" : "todos passaram (" + (expect.length + 12) + ")");
+    console.log(fail ? fail + " falha(s)" : "todos passaram (" + (expect.length + 14) + ")");
     q.kill();
     process.exit(fail ? 1 : 0);
   };
