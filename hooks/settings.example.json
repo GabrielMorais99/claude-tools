@@ -1,0 +1,38 @@
+{
+  "env": {
+    "STYLE_GUARD_REPO": "MyApp"
+  },
+  "attribution": {
+    "commit": "",
+    "pr": "",
+    "sessionUrl": false
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["C:/Users/<usuario>/.claude/hooks/guard-shell.js"],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["C:/Users/<usuario>/.claude/hooks/style-guard.js"],
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
