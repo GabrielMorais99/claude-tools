@@ -17,3 +17,5 @@ CLAUDE.md
 *.xls
 *.pdf
 *.csv
+node_modules/
+mcp/mongodb-mcp-server/
