@@ -1,5 +1,7 @@
 # claude-tools
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
 Ferramentas que uso com o Claude Code no Windows.
 
 ## cli-anything-excel
